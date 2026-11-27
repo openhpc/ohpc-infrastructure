@@ -1,8 +1,9 @@
 # WSGI webhook handler for GitHub -> OBS integration
 #
-# Receives GitHub push webhooks, validates HMAC-SHA256 signatures,
-# determines which OBS packages need rebuilding, and triggers
-# osc service remoterun / unlock commands in a background thread.
+# Receives GitHub push webhooks, validates HMAC-SHA256 signatures and
+# determines which OBS packages need rebuilding. The request is answered
+# right away. A single worker thread runs the osc service remoterun /
+# unlock commands afterwards, one push after the other.
 #
 # Deployed by Ansible to /srv/www/trigger/webhooks/webhooks.py
 # Apache mod_wsgi calls the ``application`` callable directly.
@@ -14,10 +15,12 @@ import hmac
 import json
 import logging
 import os
+import queue
 import re
 import subprocess
 import sys
 import threading
+import time
 import traceback
 import xml.etree.ElementTree as ET
 
@@ -42,39 +45,81 @@ CONFIG = None
 SECRET = None
 OBS_API = None
 BRANCHES = {}
+
 DEFAULT_COMPILER = "gnu15"
 DEFAULT_MPI = "openmpi5"
 COMPILER_DEPENDENT = set()
 MPI_DEPENDENT = set()
 
+OSC_TIMEOUT = 120
+OSC_ATTEMPTS = 3
+OSC_RETRY_PAUSE = 30
+# A new Factory project or a newly locked one is noticed after this time
+# without a restart of Apache.
+VERSION_CACHE_SECONDS = 600
 
-def _run_osc_raw(*args):
-    """Run an osc command during init (before globals are fully set)."""
+_VERSIONS = None
+_VERSIONS_TIME = 0.0
+_JOBS = queue.Queue()
+_WORKER = None
+_WORKER_LOCK = threading.Lock()
+
+
+def _run_osc(*args):
+    """Run an osc command and return (returncode, stdout, stderr).
+
+    The OBS API regularly does not answer within OSC_TIMEOUT when the server
+    is busy. The command is run again in that case. The return code is None
+    if every attempt timed out.
+    """
     cmd = ["osc", "-A", OBS_API] + list(args)
-    log.debug("running: %s", " ".join(cmd))
-    result = subprocess.run(  # noqa: UP022
-        cmd,
-        # The OBS server runs Python 3.6. Its subprocess.run() raises TypeError
-        # for capture_output= and text=, which were added in Python 3.7.
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        universal_newlines=True,  # noqa: UP021
-        timeout=120,
-        check=False,
-    )
-    if result.returncode != 0:
-        log.error(
-            "osc failed (rc=%d): %s\nstderr: %s",
-            result.returncode,
-            " ".join(cmd),
-            result.stderr,
-        )
-    return result.returncode, result.stdout, result.stderr
+    for attempt in range(1, OSC_ATTEMPTS + 1):
+        log.info("running: %s", " ".join(cmd))
+        try:
+            result = subprocess.run(  # noqa: UP022
+                cmd,
+                # The OBS server runs Python 3.6. Its subprocess.run() raises
+                # TypeError for capture_output= and text=, which were added in
+                # Python 3.7.
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                universal_newlines=True,  # noqa: UP021
+                timeout=OSC_TIMEOUT,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            log.warning(
+                "osc timed out after %d seconds (attempt %d of %d): %s",
+                OSC_TIMEOUT,
+                attempt,
+                OSC_ATTEMPTS,
+                " ".join(cmd),
+            )
+            if attempt < OSC_ATTEMPTS:
+                time.sleep(OSC_RETRY_PAUSE)
+            continue
+        if result.returncode != 0:
+            log.error(
+                "osc failed (rc=%d): %s\nstderr: %s",
+                result.returncode,
+                " ".join(cmd),
+                result.stderr,
+            )
+        else:
+            log.debug("osc ok: %s\nstdout: %s", " ".join(cmd), result.stdout.strip())
+        return result.returncode, result.stdout, result.stderr
+
+    log.error("osc gave up after %d attempts: %s", OSC_ATTEMPTS, " ".join(cmd))
+    return None, "", ""
 
 
 def _is_project_locked(subproject):
     """Return True if the OBS project has <lock><enable/></lock>."""
-    rc, stdout, _ = _run_osc_raw("meta", "prj", subproject)
+    rc, stdout, _ = _run_osc("meta", "prj", subproject)
+    if rc is None:
+        # Treating a timeout as "unlocked" would send the rebuilds to a
+        # released project whenever the OBS API is slow.
+        raise RuntimeError(f"Timed out reading the meta data of {subproject}")
     if rc != 0:
         log.warning("cannot read meta for %s, assuming unlocked", subproject)
         return False
@@ -95,7 +140,7 @@ def _discover_versions(branches_config):
     If a branch entry includes a ``version`` key it is used as-is
     (manual pin).
     """
-    rc, stdout, _ = _run_osc_raw("ls")
+    rc, stdout, _ = _run_osc("ls")
     if rc != 0:
         raise RuntimeError(
             "Failed to list OBS projects. Is osc configured and the OBS API reachable?"
@@ -164,7 +209,7 @@ def _discover_versions(branches_config):
 
 
 def _load_config():
-    """Load configuration and secret.  Called once on first request."""
+    """Load configuration and secret without contacting OBS."""
     global CONFIG, SECRET, OBS_API, BRANCHES
     global DEFAULT_COMPILER, DEFAULT_MPI, COMPILER_DEPENDENT, MPI_DEPENDENT
 
@@ -203,22 +248,22 @@ def _load_config():
     COMPILER_DEPENDENT = set(CONFIG.get("compiler_dependent", []))
     MPI_DEPENDENT = set(CONFIG.get("mpi_dependent", []))
 
-    # Discover latest Factory versions from OBS
-    BRANCHES = _discover_versions(CONFIG.get("branches", {}))
-
     # Resolve the effective compiler/MPI family per branch, falling back to
     # the global defaults when a branch does not override them.
-    for binfo in BRANCHES.values():
-        binfo["compiler"] = binfo.get("default_compiler", DEFAULT_COMPILER)
-        binfo["mpi"] = binfo.get("default_mpi", DEFAULT_MPI)
+    BRANCHES = {}
+    for bkey, binfo in CONFIG.get("branches", {}).items():
+        BRANCHES[bkey] = dict(
+            binfo,
+            compiler=binfo.get("default_compiler", DEFAULT_COMPILER),
+            mpi=binfo.get("default_mpi", DEFAULT_MPI),
+        )
 
     log.info("config loaded: obs_api=%s", OBS_API)
     for bkey, binfo in BRANCHES.items():
         log.info(
-            "branch %s: project=%s version=%s compiler=%s mpi=%s",
+            "branch %s: project=%s compiler=%s mpi=%s",
             bkey,
             binfo["project"],
-            binfo["version"],
             binfo["compiler"],
             binfo["mpi"],
         )
@@ -230,6 +275,10 @@ def _load_config():
 # Try to load config eagerly so errors show up at startup.  If it fails,
 # store the error and report it on every request instead of crashing the
 # module import (which mod_wsgi caches silently).
+#
+# The Factory versions are not discovered here. The osc calls for that take
+# up to a minute on a busy server, and GitHub gives up on a delivery after
+# 10 seconds.
 try:
     _load_config()
 except Exception:
@@ -294,56 +343,51 @@ def _extract_packages(commits, compiler, mpi):
 
 
 def _map_branch(ref):
-    """Map a git ref to (subproject, branch_key) or (None, None)."""
-    # ref looks like "refs/heads/3.x"
+    """Map a git ref like "refs/heads/3.x" to a configured branch or None."""
     if not ref or not ref.startswith("refs/heads/"):
-        return None, None
+        return None
 
     branch_name = ref.split("/", 2)[2]
     log.debug("_map_branch: ref=%s branch_name=%s", ref, branch_name)
-
-    for key, info in BRANCHES.items():
-        if branch_name == key:
-            project = info["project"]
-            version = info["version"]
-
-            # Detect update branches like "3.4.1"
-            update = re.match(r"^(\d+\.\d+)\.(\d+)$", version)
-            if update:
-                base, micro = update.group(1), update.group(2)
-                subproject = f"{project}:{base}:Update{micro}:Factory"
-            else:
-                subproject = f"{project}:{version}:Factory"
-
-            return subproject, key
-
-    return None, None
+    return branch_name if branch_name in BRANCHES else None
 
 
-def _run_osc(*args):
-    """Run an osc command and return (returncode, stdout, stderr)."""
-    cmd = ["osc", "-A", OBS_API] + list(args)
-    log.info("running: %s", " ".join(cmd))
-    result = subprocess.run(  # noqa: UP022
-        cmd,
-        # The OBS server runs Python 3.6. Its subprocess.run() raises TypeError
-        # for capture_output= and text=, which were added in Python 3.7.
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        universal_newlines=True,  # noqa: UP021
-        timeout=120,
-        check=False,
-    )
-    if result.returncode != 0:
-        log.error(
-            "osc failed (rc=%d): %s\nstderr: %s",
-            result.returncode,
-            " ".join(cmd),
-            result.stderr,
-        )
-    else:
-        log.debug("osc ok: %s\nstdout: %s", " ".join(cmd), result.stdout.strip())
-    return result.returncode, result.stdout, result.stderr
+def _branch_versions():
+    """Return the discovered Factory version of each branch.
+
+    Only the worker thread calls this function.
+    """
+    global _VERSIONS, _VERSIONS_TIME
+
+    age = time.monotonic() - _VERSIONS_TIME
+    if _VERSIONS is not None and age < VERSION_CACHE_SECONDS:
+        return _VERSIONS
+
+    try:
+        _VERSIONS = _discover_versions(BRANCHES)
+        _VERSIONS_TIME = time.monotonic()
+    except RuntimeError:
+        if _VERSIONS is None:
+            raise
+        log.exception("version discovery failed, using the previous result")
+    return _VERSIONS
+
+
+def _subproject(branch_key):
+    """Return the OBS Factory project of a branch or None."""
+    info = _branch_versions().get(branch_key)
+    if info is None:
+        return None
+
+    project = info["project"]
+    version = info["version"]
+
+    # Detect update branches like "3.4.1"
+    update = re.match(r"^(\d+\.\d+)\.(\d+)$", version)
+    if update:
+        base, micro = update.group(1), update.group(2)
+        return f"{project}:{base}:Update{micro}:Factory"
+    return f"{project}:{version}:Factory"
 
 
 def _unlock_package(subproject, package):
@@ -360,12 +404,7 @@ def _unlock_package(subproject, package):
 
 
 def _process_rebuilds(subproject, packages):
-    """Background worker: trigger rebuilds and unlock packages."""
-    log.debug(
-        "background thread started: subproject=%s packages=%s",
-        subproject,
-        sorted(packages),
-    )
+    """Trigger rebuilds and unlock packages."""
     for package in packages:
         log.info("triggering rebuild: %s %s", subproject, package)
         _run_osc("service", "remoterun", subproject, package)
@@ -419,6 +458,39 @@ def _process_rebuilds(subproject, packages):
             )
             if rc2 == 0 and "_obs_config_ready_for_build" in child_stdout:
                 _unlock_package(subproject, child_name)
+
+
+def _worker():
+    """Process the queued pushes one after the other."""
+    while True:
+        branch_key, packages = _JOBS.get()
+        # An exception that ends this thread would leave every later push
+        # in the queue forever.
+        try:
+            subproject = _subproject(branch_key)
+            if subproject is None:
+                log.error(
+                    "no unlocked Factory project for branch %s, dropping %s",
+                    branch_key,
+                    packages,
+                )
+                continue
+            log.info("processing: subproject=%s packages=%s", subproject, packages)
+            _process_rebuilds(subproject, packages)
+            log.info("finished: subproject=%s packages=%s", subproject, packages)
+        except Exception:
+            log.exception("rebuild of %s for branch %s failed", packages, branch_key)
+
+
+def _enqueue(branch_key, packages):
+    """Queue a push for the worker thread and start the thread if needed."""
+    global _WORKER
+
+    _JOBS.put((branch_key, packages))
+    with _WORKER_LOCK:
+        if _WORKER is None or not _WORKER.is_alive():
+            _WORKER = threading.Thread(target=_worker, daemon=True)
+            _WORKER.start()
 
 
 # ---------------------------------------------------------------------------
@@ -538,8 +610,8 @@ def application(environ, start_response):
     num_commits = len(payload.get("commits", []))
     pusher = payload.get("pusher", {}).get("name", "unknown")
     log.debug("push: ref=%s commits=%d pusher=%s", ref, num_commits, pusher)
-    subproject, branch_key = _map_branch(ref)
-    if not subproject:
+    branch_key = _map_branch(ref)
+    if not branch_key:
         log.info("ref %s does not map to a known branch", ref)
         start_response(
             "200 OK",
@@ -558,11 +630,11 @@ def application(environ, start_response):
         ]
 
     # Determine changed packages, tagged with this branch's compiler/MPI
-    branch_info = BRANCHES.get(branch_key, {})
-    compiler = branch_info.get("compiler", DEFAULT_COMPILER)
-    mpi = branch_info.get("mpi", DEFAULT_MPI)
+    branch_info = BRANCHES[branch_key]
     commits = payload.get("commits", [])
-    packages = _extract_packages(commits, compiler, mpi)
+    packages = sorted(
+        _extract_packages(commits, branch_info["compiler"], branch_info["mpi"])
+    )
 
     if not packages:
         log.info("no relevant packages changed in %s", ref)
@@ -581,23 +653,11 @@ def application(environ, start_response):
             ).encode()
         ]
 
-    log.info(
-        "queuing rebuilds: subproject=%s packages=%s",
-        subproject,
-        sorted(packages),
-    )
+    log.info("queuing rebuilds: branch=%s packages=%s", branch_key, packages)
+    _enqueue(branch_key, packages)
 
-    # Spawn background thread for OBS commands
-    thread = threading.Thread(
-        target=_process_rebuilds,
-        args=(subproject, packages),
-        daemon=True,
-    )
-    thread.start()
-
-    # Return immediately so GitHub does not time out
     start_response(
-        "200 OK",
+        "202 Accepted",
         [
             ("Content-Type", "application/json"),
         ],
@@ -606,8 +666,9 @@ def application(environ, start_response):
         json.dumps(
             {
                 "status": "queued",
-                "subproject": subproject,
-                "packages": sorted(packages),
+                "branch": branch_key,
+                "packages": packages,
+                "queue_length": _JOBS.qsize(),
             }
         ).encode()
     ]
