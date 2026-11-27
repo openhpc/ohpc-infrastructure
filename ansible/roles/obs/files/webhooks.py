@@ -252,10 +252,17 @@ def _load_config():
     # the global defaults when a branch does not override them.
     BRANCHES = {}
     for bkey, binfo in CONFIG.get("branches", {}).items():
+        # hdf5 and scotch are built per compiler on 2.x and per compiler and
+        # MPI family on 3.x and 4.x. A branch therefore lists the packages
+        # that it builds differently from the global lists.
+        branch_compiler = set(binfo.get("compiler_dependent", []))
+        branch_mpi = set(binfo.get("mpi_dependent", []))
         BRANCHES[bkey] = dict(
             binfo,
             compiler=binfo.get("default_compiler", DEFAULT_COMPILER),
             mpi=binfo.get("default_mpi", DEFAULT_MPI),
+            compiler_dependent=(COMPILER_DEPENDENT | branch_compiler) - branch_mpi,
+            mpi_dependent=(MPI_DEPENDENT | branch_mpi) - branch_compiler,
         )
 
     log.info("config loaded: obs_api=%s", OBS_API)
@@ -291,18 +298,20 @@ except Exception:
 # ---------------------------------------------------------------------------
 
 
-def _tag_package(category, package, compiler, mpi):
+def _tag_package(category, package, branch_info):
     """Apply compiler/MPI family suffix based on package lists or category.
 
     Returns the tagged package name used in OBS.
     """
-    if package in COMPILER_DEPENDENT:
+    compiler = branch_info["compiler"]
+    mpi = branch_info["mpi"]
+    if package in branch_info["compiler_dependent"]:
         tagged = f"{package}-{compiler}"
         log.debug(
             "tag %s/%s -> %s (compiler_dependent list)", category, package, tagged
         )
         return tagged
-    if package in MPI_DEPENDENT:
+    if package in branch_info["mpi_dependent"]:
         tagged = f"{package}-{compiler}-{mpi}"
         log.debug("tag %s/%s -> %s (mpi_dependent list)", category, package, tagged)
         return tagged
@@ -321,7 +330,7 @@ def _tag_package(category, package, compiler, mpi):
     return package
 
 
-def _extract_packages(commits, compiler, mpi):
+def _extract_packages(commits, branch_info):
     """Scan commit file lists and return a set of OBS package names."""
     packages = set()
     for commit in commits:
@@ -332,7 +341,7 @@ def _extract_packages(commits, compiler, mpi):
                 m = re.match(r"^components/([^/]+)/([^/]+)/", path)
                 if m:
                     category, pkg = m.group(1), m.group(2)
-                    packages.add(_tag_package(category, pkg, compiler, mpi))
+                    packages.add(_tag_package(category, pkg, branch_info))
                 # 2.x keeps the recipes in docs/recipes, 3.x and 4.x in docs/install
                 elif re.match(r"^docs/(recipes|install)/", path):
                     packages.add("docs")
@@ -630,11 +639,8 @@ def application(environ, start_response):
         ]
 
     # Determine changed packages, tagged with this branch's compiler/MPI
-    branch_info = BRANCHES[branch_key]
     commits = payload.get("commits", [])
-    packages = sorted(
-        _extract_packages(commits, branch_info["compiler"], branch_info["mpi"])
-    )
+    packages = sorted(_extract_packages(commits, BRANCHES[branch_key]))
 
     if not packages:
         log.info("no relevant packages changed in %s", ref)

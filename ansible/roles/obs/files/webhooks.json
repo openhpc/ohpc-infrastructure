@@ -6,11 +6,13 @@
         },
         "3.x": {
             "project": "OpenHPC3",
-            "default_compiler": "gnu16"
+            "default_compiler": "gnu16",
+            "mpi_dependent": ["hdf5", "scipy", "scotch"]
         },
         "4.x": {
             "project": "OpenHPC4",
-            "default_compiler": "gnu16"
+            "default_compiler": "gnu16",
+            "mpi_dependent": ["hdf5", "modules-defaults", "scotch"]
         }
     },
     "default_compiler": "gnu15",
