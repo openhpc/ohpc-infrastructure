@@ -4,8 +4,9 @@
 # and report an overview of the results.
 #
 # The combinations follow the recipes of the release (see the recipe
-# explorer at https://openhpc.github.io/ohpc/4.x/explorer/). The cluster,
-# and with it the architecture, is taken from the SMS setting in
+# explorer at https://openhpc.github.io/ohpc/4.x/explorer/). OpenHPC 3.x
+# has a different set of recipes and therefore its own combinations. The
+# cluster, and with it the architecture, is taken from the SMS setting in
 # /etc/sysconfig/openhpc-test.config, just like run-ci.sh does.
 #
 # The state of every combination is tracked in a file below /run, so that
@@ -111,22 +112,48 @@ fi
 # Each combination is "<name>|<run-ci.sh arguments>". The distribution,
 # version and repository are added when the combination is run.
 COMBINATIONS=()
-for distro in almalinux rocky; do
-	COMBINATIONS+=(
-		"${distro}-confluent-slurm|-d ${distro} -p confluent -m slurm"
-		"${distro}-warewulf-flux|-d ${distro} -p warewulf -m flux"
-		"${distro}-warewulf-slurm|-d ${distro} -p warewulf -m slurm"
-	)
-	# OpenCHAMI and xCAT are only tested on x86_64.
-	if [[ "${TEST_ARCH}" == "x86_64" ]]; then
+if [[ "${VERSION%%.*}" == "3" ]]; then
+	# OpenHPC 3.x has no Flux and no xCAT recipes. "warewulf" selects
+	# Warewulf 4 and "warewulf3" selects Warewulf 3.
+	for distro in almalinux rocky; do
+		# Confluent and OpenCHAMI are only tested on x86_64.
+		if [[ "${TEST_ARCH}" == "x86_64" ]]; then
+			COMBINATIONS+=(
+				"${distro}-confluent-slurm|-d ${distro} -p confluent -m slurm"
+				"${distro}-openchami-slurm|-d ${distro} -p openchami -m slurm"
+			)
+		fi
 		COMBINATIONS+=(
-			"${distro}-openchami-slurm|-d ${distro} -p openchami -m slurm"
-			"${distro}-xcat_stateful-slurm|-d ${distro} -p xcat_stateful -m slurm"
-			"${distro}-xcat_stateless-slurm|-d ${distro} -p xcat_stateless -m slurm"
+			"${distro}-warewulf-slurm|-d ${distro} -p warewulf -m slurm"
+			"${distro}-warewulf3-openpbs|-d ${distro} -p warewulf3 -m openpbs"
+			"${distro}-warewulf3-slurm|-d ${distro} -p warewulf3 -m slurm"
 		)
-	fi
-done
-COMBINATIONS+=("openeuler-warewulf-slurm|-d openeuler -p warewulf -m slurm")
+	done
+	# The Leap and openEuler recipes of 3.x only exist for Warewulf 3.
+	for distro in leap openeuler; do
+		COMBINATIONS+=(
+			"${distro}-warewulf3-openpbs|-d ${distro} -p warewulf3 -m openpbs"
+			"${distro}-warewulf3-slurm|-d ${distro} -p warewulf3 -m slurm"
+		)
+	done
+else
+	for distro in almalinux rocky; do
+		COMBINATIONS+=(
+			"${distro}-confluent-slurm|-d ${distro} -p confluent -m slurm"
+			"${distro}-warewulf-flux|-d ${distro} -p warewulf -m flux"
+			"${distro}-warewulf-slurm|-d ${distro} -p warewulf -m slurm"
+		)
+		# OpenCHAMI and xCAT are only tested on x86_64.
+		if [[ "${TEST_ARCH}" == "x86_64" ]]; then
+			COMBINATIONS+=(
+				"${distro}-openchami-slurm|-d ${distro} -p openchami -m slurm"
+				"${distro}-xcat_stateful-slurm|-d ${distro} -p xcat_stateful -m slurm"
+				"${distro}-xcat_stateless-slurm|-d ${distro} -p xcat_stateless -m slurm"
+			)
+		fi
+	done
+	COMBINATIONS+=("openeuler-warewulf-slurm|-d openeuler -p warewulf -m slurm")
+fi
 
 # Intel oneAPI, the NVIDIA GPUs and InfiniBand are only available on the
 # Lenovo cluster.
@@ -142,18 +169,21 @@ fi
 # Lmod, these few cover the other module tool, with a different
 # distribution, provisioner and resource manager each. The two
 # architectures use different ones to cover more of them.
-if [[ "${TEST_ARCH}" == "x86_64" ]]; then
-	COMBINATIONS+=(
-		"openeuler-warewulf-slurm-envmodules|-d openeuler -p warewulf -m slurm --environment-modules"
-		"rocky-confluent-slurm-envmodules|-d rocky -p confluent -m slurm --environment-modules"
-		"almalinux-warewulf-flux-envmodules|-d almalinux -p warewulf -m flux --environment-modules"
-	)
-else
-	COMBINATIONS+=(
-		"openeuler-warewulf-slurm-envmodules|-d openeuler -p warewulf -m slurm --environment-modules"
-		"almalinux-confluent-slurm-envmodules|-d almalinux -p confluent -m slurm --environment-modules"
-		"rocky-warewulf-flux-envmodules|-d rocky -p warewulf -m flux --environment-modules"
-	)
+# OpenHPC 3.x is only tested with Lmod.
+if [[ "${VERSION%%.*}" != "3" ]]; then
+	if [[ "${TEST_ARCH}" == "x86_64" ]]; then
+		COMBINATIONS+=(
+			"openeuler-warewulf-slurm-envmodules|-d openeuler -p warewulf -m slurm --environment-modules"
+			"rocky-confluent-slurm-envmodules|-d rocky -p confluent -m slurm --environment-modules"
+			"almalinux-warewulf-flux-envmodules|-d almalinux -p warewulf -m flux --environment-modules"
+		)
+	else
+		COMBINATIONS+=(
+			"openeuler-warewulf-slurm-envmodules|-d openeuler -p warewulf -m slurm --environment-modules"
+			"almalinux-confluent-slurm-envmodules|-d almalinux -p confluent -m slurm --environment-modules"
+			"rocky-warewulf-flux-envmodules|-d rocky -p warewulf -m flux --environment-modules"
+		)
+	fi
 fi
 
 mkdir -p "${STATE_DIR}"
