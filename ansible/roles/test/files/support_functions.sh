@@ -964,6 +964,20 @@ wait_for_computes() {
 		pdsh -w "${compute_prefix}"[1-"${num_computes}"] systemctl disable --now firewalld
 	fi
 
+	# Nothing sets enable_roce yet. An option of run-ci.sh for tests over
+	# RoCE has to export enable_roce=1, as --infiniband does for enable_ib.
+	if [[ $CI_CLUSTER == "huawei" ]] && [ "${enable_roce:-0}" -eq 0 ]; then
+		# The huawei nodes have HiSilicon RoCE devices. libfabric probes
+		# every RDMA device when Open MPI starts. libhns of rdma-core 41.0
+		# on openEuler 22.03 sometimes aborts in that probe with "double
+		# free or corruption". hns_roce_hw_v2 uses ib_uverbs and ib_core,
+		# so it has to be removed before the block below removes them.
+		echo "blacklist hns_roce_hw_v2" >/etc/modprobe.d/disable-roce.conf
+		rmmod hns_roce_hw_v2 || true
+		pdsh -w "${compute_prefix}"[1-"${num_computes}"] 'echo "blacklist hns_roce_hw_v2" >/etc/modprobe.d/disable-roce.conf'
+		pdsh -w "${compute_prefix}"[1-"${num_computes}"] rmmod hns_roce_hw_v2
+	fi
+
 	if [[ $CI_CLUSTER == "lenovo" || $CI_CLUSTER == "huawei" ]]; then
 		if [ "${enable_ib:-0}" -eq 0 ]; then
 			# Disable IB. On huawei only one compute node has a ConnectX-6 Dx;
