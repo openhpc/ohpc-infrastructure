@@ -210,11 +210,6 @@ EOF
 	/usr/bin/crb enable
 	curl -so /dev/null http://{{ repo }}/kickstart-progress/repos-configured-{{ distro }} || true
 {% elif type == 'openeuler' %}
-	# the openeuler 22.03 kernel cannot handle zstd compressed firmware, but openeuler ships it that way
-	curl -so /dev/null http://{{ repo }}/kickstart-progress/firmware-fix-{{ distro }} || true
-	zstd -d /usr/lib/firmware/qed/qed_init_values_zipped-8.42.2.0.bin.zst || true
-	dracut --force --kver $(rpm -q --queryformat '%{version}-%{release}.%{arch}' kernel)
-
 	echo "gpgcheck=0" >> /etc/yum.repos.d/DVD.repo
 	sed -i "s,\(metalink\),#\1,g" -i /etc/yum.repos.d/openEuler.repo
 	sed -e "s,\(baseurl=http\)s,\1,g" -i /etc/yum.repos.d/openEuler.repo
@@ -229,6 +224,18 @@ EOF
 curl -so /dev/null http://{{ repo }}/kickstart-progress/dnf-upgrade-{{ distro }} || true
 dnf -y upgrade
 curl -so /dev/null http://{{ repo }}/kickstart-progress/dnf-upgrade-done-{{ distro }} || true
+{% if type == 'openeuler' %}
+	# The openEuler 22.03 kernel cannot load zstd compressed firmware, but
+	# linux-firmware ships the qed firmware only as a .zst file. Without the
+	# decompressed file the qede driver fails to probe and the SMS has no
+	# network interface. The decompression has to run after the upgrade,
+	# because the upgrade installs a new linux-firmware and a new kernel.
+	curl -so /dev/null http://{{ repo }}/kickstart-progress/firmware-fix-{{ distro }} || true
+	zstd -d -f /usr/lib/firmware/qed/qed_init_values_zipped-8.42.2.0.bin.zst || true
+	# The qede driver is loaded from the initramfs. The initramfs of every
+	# installed kernel has to contain the decompressed firmware.
+	dracut --force --regenerate-all
+{% endif %}
 mkdir -p /root/.ssh/
 curl -o /root/.ssh/authorized_keys http://{{ repo }}/authorized_keys
 cp /root/.ssh/authorized_keys /root/.ssh/jumper.pub
