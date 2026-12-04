@@ -9,6 +9,11 @@ HostName=registry
 Image=docker.io/library/registry:latest
 Volume=/home/registry:/var/lib/registry:Z
 PublishPort=5000:5000
+# The registry image logs at debug level by default.
+Environment=REGISTRY_LOG_LEVEL=info
+# The registry prints an OpenTelemetry trace for every storage health
+# check to the journal, one long line every 10 seconds.
+Environment=OTEL_TRACES_EXPORTER=none
 Pull=missing
 [Service]
 TimeoutStartSec=0

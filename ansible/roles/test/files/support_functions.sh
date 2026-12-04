@@ -329,7 +329,9 @@ install_openHPC_cluster() {
 			sed '/dnf -y install ohpc-warewulf/a sed -e "s,console=tty0,,g" -i /usr/share/perl5/vendor_perl/Warewulf/Provision/Pxe.pm' -i "${recipeFile}"
 			sed "s,ghcr.io/,ohpc-huawei-repo:5000/,g" -i "${recipeFile}"
 			mkdir -p /root/.config/containers
-			echo -e "[registries.insecure]\nregistries = ['ohpc-huawei-repo']" >/root/.config/containers/registries.conf
+			# wwctl rejects the version 1 format of registries.conf
+			# ("[registries.insecure]") with "must be in v2 format".
+			printf '[[registry]]\nlocation = "ohpc-huawei-repo:5000"\ninsecure = true\n' >/root/.config/containers/registries.conf
 			echo "CI Customization: Use OpenHPC repository files from host"
 			# shellcheck disable=SC2016
 			sed '/Add OpenHPC base components to compute image/i /usr/bin/cp -vf /etc/yum.repos.d/OpenHPC*repo $CHROOT/etc/yum.repos.d' -i "${recipeFile}"
