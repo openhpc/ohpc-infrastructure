@@ -1,0 +1,13 @@
+[Unit]
+Description=Mirror the xCAT, Confluent and OpenCHAMI downloads
+After=network-online.target wg-quick@wg0.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# The jump host runs a proxy that is only reachable through the WireGuard
+# tunnel. The direct connection from the Huawei lab to xcat.org,
+# hpc.lenovo.com and github.com is slow and often interrupted.
+Environment=https_proxy=http://172.31.32.1:8888
+Environment=http_proxy=http://172.31.32.1:8888
+ExecStart=/usr/local/bin/sync-external-mirrors.sh

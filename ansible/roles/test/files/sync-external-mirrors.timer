@@ -1,0 +1,10 @@
+[Unit]
+Description=Mirror the xCAT, Confluent and OpenCHAMI downloads once per day
+
+[Timer]
+OnCalendar=*-*-* 01:00:00
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
