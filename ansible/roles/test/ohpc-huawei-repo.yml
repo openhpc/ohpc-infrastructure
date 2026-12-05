@@ -115,6 +115,8 @@
       with_items:
         - sync-external-mirrors.service
         - sync-external-mirrors.timer
+        - sync-registry-images.service
+        - sync-registry-images.timer
       notify:
         - Systemd daemon-reload
 
@@ -149,6 +151,7 @@
       with_items:
         - registry.service
         - sync-external-mirrors.timer
+        - sync-registry-images.timer
 
     - name: Enable masquerade in public zone
       ansible.posix.firewalld:
