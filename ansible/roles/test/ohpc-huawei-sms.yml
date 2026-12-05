@@ -27,3 +27,19 @@
         line: 'makestep 1 -1'
       notify:
         - Restart chronyd
+
+    - name: Create /etc/containers/registries.conf.d
+      ansible.builtin.file:
+        dest: /etc/containers/registries.conf.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install registry mirror configuration
+      ansible.builtin.copy:
+        src: registries-ci-mirror.conf.huawei
+        dest: /etc/containers/registries.conf.d/ohpc-ci-mirror.conf
+        owner: root
+        group: root
+        mode: "0644"

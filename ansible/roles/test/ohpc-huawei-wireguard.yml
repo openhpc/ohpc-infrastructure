@@ -10,6 +10,14 @@
 # reply. chronyd on the jump host serves time to the repo server through
 # the tunnel, and the repo server serves time to the SMS.
 #
+# The connection from the Huawei lab to xcat.org, hpc.lenovo.com,
+# github.com and the container registries is slow and often interrupted.
+# Their addresses change, so they cannot be routed through the tunnel
+# like OBS. tinyproxy on the jump host accepts connections from the repo
+# server through the tunnel. Only the daily mirror jobs on the repo
+# server use it (sync-external-mirrors.service and
+# sync-registry-images.service).
+#
 # The keys are generated on each host on the first run and never leave
 # the hosts, only the public keys are exchanged between the two plays.
 # The jump host initiates the connection to the repo server. Override
@@ -78,6 +86,9 @@
     # The interface the traffic to OBS leaves on. This is not the
     # default route interface on the jump host.
     wireguard_external_interface: eth0
+    # sync-external-mirrors.service and sync-registry-images.service on
+    # the repo server use the same port.
+    wireguard_proxy_port: 8888
     wireguard_nat_destinations:
       # obs.openhpc.community
       - 44.230.128.55
@@ -175,6 +186,76 @@
     - name: Enable wg-quick@wg0
       ansible.builtin.service:
         name: wg-quick@wg0
+        enabled: true
+        state: started
+
+    - name: Install tinyproxy
+      ansible.builtin.package:
+        state: present
+        name: tinyproxy
+
+    - name: Listen for proxy connections on the tunnel address only
+      ansible.builtin.lineinfile:
+        path: /etc/tinyproxy/tinyproxy.conf
+        regexp: '^#?Listen '
+        line: "Listen {{ wireguard_address }}"
+      notify:
+        - Restart tinyproxy
+
+    - name: Set the proxy port
+      ansible.builtin.lineinfile:
+        path: /etc/tinyproxy/tinyproxy.conf
+        regexp: '^Port '
+        line: "Port {{ wireguard_proxy_port }}"
+      notify:
+        - Restart tinyproxy
+
+    - name: Allow proxy connections from the repo server
+      ansible.builtin.lineinfile:
+        path: /etc/tinyproxy/tinyproxy.conf
+        state: present
+        line: Allow 172.31.32.2
+      notify:
+        - Restart tinyproxy
+
+    - name: Create the tinyproxy.service drop-in directory
+      ansible.builtin.file:
+        path: /etc/systemd/system/tinyproxy.service.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    # tinyproxy fails to start while the tunnel address does not exist.
+    - name: Start tinyproxy after the tunnel
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/tinyproxy.service.d/wireguard.conf
+        content: |
+          [Unit]
+          After=wg-quick@wg0.service
+          Wants=wg-quick@wg0.service
+
+          [Service]
+          Restart=on-failure
+          RestartSec=10
+        owner: root
+        group: root
+        mode: "0644"
+      notify:
+        - Restart tinyproxy
+
+    - name: Allow proxy connections from the repo server in ufw
+      community.general.ufw:
+        rule: allow
+        interface: wg0
+        direction: in
+        from_ip: 172.31.32.2
+        port: "{{ wireguard_proxy_port }}"
+        proto: tcp
+
+    - name: Enable tinyproxy
+      ansible.builtin.service:
+        name: tinyproxy
         enabled: true
         state: started
 

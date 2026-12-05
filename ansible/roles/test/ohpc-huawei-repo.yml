@@ -62,6 +62,64 @@
         group: root
         mode: "0755"
 
+    # The mirror is larger than the free space on /, /home is a separate
+    # and larger file system.
+    - name: Create the directory for the mirror of external downloads
+      ansible.builtin.file:
+        dest: /home/mirror
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Set file context /home/mirror
+      community.general.sefcontext:
+        target: '/home/mirror(/.*)?'
+        setype: httpd_sys_content_t
+        state: present
+
+    - name: Apply the SELinux file context to /home/mirror
+      ansible.builtin.command: restorecon -irv /home/mirror
+      register: test_mirror_restorecon
+      changed_when: test_mirror_restorecon.stdout | length > 0
+
+    - name: Serve the mirror of external downloads
+      ansible.builtin.file:
+        src: /home/mirror
+        dest: /var/www/html/mirror
+        state: link
+
+    - name: Install the packages used by the mirror scripts
+      ansible.builtin.package:
+        state: present
+        name:
+          - cpio
+          - curl
+          - jq
+
+    - name: Install mirror script for external downloads
+      ansible.builtin.copy:
+        src: sync-external-mirrors.sh
+        dest: /usr/local/bin/sync-external-mirrors.sh
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install mirror services and timers
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      with_items:
+        - sync-external-mirrors.service
+        - sync-external-mirrors.timer
+        - sync-registry-images.service
+        - sync-registry-images.timer
+      notify:
+        - Systemd daemon-reload
+
     - name: Install docker.io mirror configuration
       ansible.builtin.copy:
         src: registries-docker.io-mirror.conf
@@ -92,6 +150,8 @@
         state: started
       with_items:
         - registry.service
+        - sync-external-mirrors.timer
+        - sync-registry-images.timer
 
     - name: Enable masquerade in public zone
       ansible.posix.firewalld:

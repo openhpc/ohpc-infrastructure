@@ -1,0 +1,34 @@
+# The connection from the Huawei lab to ghcr.io, docker.io and cgr.dev
+# is unreliable. Pull the images from the registry on the repo server,
+# which sync-registry-images.sh fills once per day. podman falls back to
+# the next mirror and then to the original registry for an image that
+# is not in the registry on the repo server.
+[[registry]]
+prefix = "ghcr.io"
+location = "ghcr.io"
+
+[[registry.mirror]]
+location = "ohpc-huawei-repo:5000"
+insecure = true
+
+[[registry.mirror]]
+location = "ghcr.nju.edu.cn"
+
+[[registry]]
+prefix = "docker.io"
+location = "docker.io"
+
+[[registry.mirror]]
+location = "ohpc-huawei-repo:5000"
+insecure = true
+
+[[registry.mirror]]
+location = "docker.m.daocloud.io"
+
+[[registry]]
+prefix = "cgr.dev"
+location = "cgr.dev"
+
+[[registry.mirror]]
+location = "ohpc-huawei-repo:5000"
+insecure = true

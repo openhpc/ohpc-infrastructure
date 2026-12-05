@@ -357,6 +357,19 @@ install_openHPC_cluster() {
 		if [ "${Provisioner}" == "confluent" ]; then
 			confluent_sync_repos_and_proxy
 		fi
+		if [[ "${Provisioner}" == "confluent" ]] || [[ "${Provisioner}" == "openchami" ]] || [[ "${Provisioner}" == "xcat_state"* ]]; then
+			# The connection to xcat.org, hpc.lenovo.com and github.com is
+			# too unreliable to download from them during a CI run.
+			# sync-external-mirrors.sh on ohpc-huawei-repo mirrors the
+			# repositories, releases and GPG keys once per day.
+			echo "CI Customization: Use the mirror of the provisioner downloads on ohpc-huawei-repo"
+			curl --silent --show-error --max-time 30 http://ohpc-huawei-repo/mirror/status.txt || true
+			sed -E "s,https://(xcat\.org|hpc\.lenovo\.com|github\.com/OpenCHAMI)/,http://ohpc-huawei-repo/mirror/\1/,g" -i "${recipeFile}"
+			# The repository files installed by the xCAT-release and
+			# lenovo-hpc-yum packages contain the upstream URLs.
+			sed '/xCAT-release-latest\.noarch\.rpm$/a sed -e "s,https://xcat.org/,http://ohpc-huawei-repo/mirror/xcat.org/,g" -i /etc/yum.repos.d/xcat-*.repo' -i "${recipeFile}"
+			sed '/lenovo-hpc-yum-.*\.rpm$/a sed -e "s,https://hpc.lenovo.com/,http://ohpc-huawei-repo/mirror/hpc.lenovo.com/,g" -i /etc/yum.repos.d/lenovo-hpc.repo' -i "${recipeFile}"
+		fi
 	elif [[ $CI_CLUSTER == "lenovo" ]]; then
 		echo "CI Customization: PXE boot selection is not persistent"
 		sed -e 's,ipmitool,ipmitool -E -I lanplus -H ${c_bmc[$i]} -U ${bmc_username} -P ${bmc_password} chassis bootdev pxe options=efiboot; ipmitool,g' -i "${recipeFile}"
