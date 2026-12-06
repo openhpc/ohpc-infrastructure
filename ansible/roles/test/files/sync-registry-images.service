@@ -7,9 +7,10 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-# docker.io and cgr.dev are pulled through the proxy on the jump host,
-# which is only reachable through the WireGuard tunnel. The ghcr.io and
-# docker.io mirrors in China are faster without the proxy.
+# ghcr.io, docker.io and cgr.dev are pulled through the proxy on the
+# jump host, which is only reachable through the WireGuard tunnel. The
+# jump host cannot reach the ghcr.io and docker.io mirrors, no_proxy
+# makes skopeo connect to them directly.
 Environment=https_proxy=http://172.31.32.1:8888
 Environment=http_proxy=http://172.31.32.1:8888
 Environment=no_proxy=localhost,127.0.0.1,ghcr.nju.edu.cn,docker.m.daocloud.io

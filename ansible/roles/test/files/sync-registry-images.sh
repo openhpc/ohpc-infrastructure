@@ -12,7 +12,9 @@
 #   localhost:5000/warewulf/warewulf-almalinux:10
 #
 # ghcr.io is slow and unreliable from China, the images are pulled
-# from a ghcr.io mirror instead. Set SOURCE=ghcr.io to pull directly.
+# from a ghcr.io mirror instead. An image that cannot be copied from
+# the mirror is copied from ghcr.io. Set SOURCE=ghcr.io to only pull
+# directly.
 #
 # The images of the OpenCHAMI services are not listed here. The
 # OpenCHAMI RPMs mirrored by sync-external-mirrors.sh name the images
@@ -36,6 +38,7 @@ IMAGES=(
 	# The OpenCHAMI recipe starts a registry and an S3 server on the SMS.
 	docker.io/library/registry:latest
 	docker.io/chrislusf/seaweedfs:4.50
+	docker.io/chrislusf/seaweedfs:4.55
 )
 
 # Print the images of the quadlets in the mirrored OpenCHAMI RPMs.
@@ -61,9 +64,11 @@ for image in "${IMAGES[@]}"; do
 	if [[ "${image##*/}" != *:* ]]; then
 		image="${image}:latest"
 	fi
-	source="${image}"
-	if [[ "${image}" == ghcr.io/* ]]; then
-		source="${SOURCE}/${image#*/}"
+	sources=("${image}")
+	if [[ "${image}" == ghcr.io/* ]] && [[ "${SOURCE}" != ghcr.io ]]; then
+		# ghcr.nju.edu.cn sometimes answers every request with
+		# "502 Bad Gateway" for several minutes.
+		sources=("${SOURCE}/${image#*/}" "${image}")
 	fi
 	# strip the registry, keep namespace, name and tag
 	destination="${REGISTRY}/${image#*/}"
@@ -73,9 +78,16 @@ for image in "${IMAGES[@]}"; do
 		skopeo inspect --tls-verify=false "docker://${destination}" >/dev/null 2>&1; then
 		continue
 	fi
-	echo "--> ${source} -> ${destination}"
-	if ! skopeo copy --retry-times 3 --dest-tls-verify=false "docker://${source}" "docker://${destination}"; then
+	copied=0
+	for source in "${sources[@]}"; do
+		echo "--> ${source} -> ${destination}"
+		if skopeo copy --retry-times 3 --dest-tls-verify=false "docker://${source}" "docker://${destination}"; then
+			copied=1
+			break
+		fi
 		echo "Copying ${source} failed" >&2
+	done
+	if ((copied == 0)); then
 		FAILED=1
 	fi
 done
