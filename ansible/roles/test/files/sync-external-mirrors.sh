@@ -29,7 +29,10 @@ STAGING="${MIRROR}/.staging"
 # pin versions that are older than the latest upstream release.
 KEEP_RELEASES="${KEEP_RELEASES:-10}"
 KEEP_CONFLUENT_VERSIONS="${KEEP_CONFLUENT_VERSIONS:-8}"
-EL_VERSIONS="${EL_VERSIONS:-10}"
+# OpenHPC only has xCAT recipes for EL 10. The Confluent recipes exist
+# for EL 9 and EL 10.
+XCAT_EL_VERSIONS="${XCAT_EL_VERSIONS:-10}"
+CONFLUENT_EL_VERSIONS="${CONFLUENT_EL_VERSIONS:-9 10}"
 ARCH="${ARCH:-$(uname -m)}"
 
 case "${ARCH}" in
@@ -188,7 +191,7 @@ confluent_versions() {
 		tail -n "${KEEP_CONFLUENT_VERSIONS}"
 }
 
-for el in ${EL_VERSIONS}; do
+for el in ${XCAT_EL_VERSIONS}; do
 	mirror_tree "xcat.org/files/xcat/repos/yum/latest/xcat-dep/rh${el}/${ARCH}/"
 done
 mirror_tree xcat.org/files/xcat/repos/yum/latest/xcat-dep/common/
@@ -196,7 +199,7 @@ mirror_tree xcat.org/files/xcat/repos/yum/latest/xcat-core/
 
 if versions=$(confluent_versions) && [[ -n "${versions}" ]]; then
 	for version in latest ${versions}; do
-		for el in ${EL_VERSIONS}; do
+		for el in ${CONFLUENT_EL_VERSIONS}; do
 			# Not every Confluent version is built for every
 			# distribution and architecture.
 			if ! "${CURL[@]}" "https://hpc.lenovo.com/yum/${version}/el${el}/" 2>/dev/null |
