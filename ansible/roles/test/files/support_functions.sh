@@ -853,7 +853,13 @@ pre_install_cmds() {
 	fi
 	if [[ "${Provisioner}" == "confluent" ]] || [[ "${Provisioner}" == "xcat_state"* ]]; then
 		echo "Downloading ISO image for compute nodes installation $(basename "${iso_path}")"
-		wget -q http://"${REPO_SERVER}"/"$(basename "${iso_path}")"
+		# The recipe downloads the ISO from the distribution if the file
+		# iso_path does not exist.
+		if ! curl --silent --show-error --fail --location \
+			--output "${iso_path}" \
+			"http://${REPO_SERVER}/$(basename "${iso_path}")"; then
+			ERROR "Downloading $(basename "${iso_path}") from ${REPO_SERVER} failed"
+		fi
 	fi
 	if [[ "${DISTRIBUTION}" == "leap"* ]] && [[ ${CI_CLUSTER} == "huawei" ]]; then
 		sed -e "s,download.opensuse.org/,mirrors.nju.edu.cn/opensuse/,g" -i /etc/zypp/repos.d/*repo
