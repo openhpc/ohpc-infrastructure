@@ -557,32 +557,22 @@ if [[ "${PROVISIONER}" == "confluent" ]]; then
 		echo "export deployment_protocols=firmware"
 		echo "export dns_domain=local"
 	} >>"${VARS}"
-
-	if [[ "${DISTRIBUTION}" == "rocky9" ]]; then
-		echo "export iso_path=/root/Rocky-9-latest-x86_64-dvd.iso" >>"${VARS}"
-	fi
-	if [[ "${DISTRIBUTION}" == "rocky10" ]]; then
-		echo "export iso_path=/root/Rocky-10-latest-${TEST_ARCH}-dvd.iso" >>"${VARS}"
-	fi
-	if [[ "${DISTRIBUTION}" == "almalinux"* ]]; then
-		echo "export iso_path=/root/AlmaLinux-9-latest-x86_64-dvd.iso" >>"${VARS}"
-	fi
-	if [[ "${DISTRIBUTION}" == "almalinux10" ]]; then
-		echo "export iso_path=/root/AlmaLinux-10-latest-${TEST_ARCH}-dvd.iso" >>"${VARS}"
-	fi
 fi
 
 if [[ "${PROVISIONER}" == "xcat_"* ]]; then
-	{
-		echo "export dns_domain=local"
-	} >>"${VARS}"
+	echo "export dns_domain=local" >>"${VARS}"
+fi
 
-	if [[ "${DISTRIBUTION}" == "almalinux10" ]]; then
-		echo "export iso_path=/root/AlmaLinux-10-latest-${TEST_ARCH}-dvd.iso" >>"${VARS}"
-	fi
-	if [[ "${DISTRIBUTION}" == "rocky10" ]]; then
-		echo "export iso_path=/root/Rocky-10-latest-${TEST_ARCH}-dvd.iso" >>"${VARS}"
-	fi
+if [[ "${PROVISIONER}" == "confluent" ]] || [[ "${PROVISIONER}" == "xcat_"* ]]; then
+	case "${DISTRIBUTION}" in
+	rocky9 | rocky10)
+		echo "export iso_path=/root/Rocky-${DISTRIBUTION#rocky}-latest-${TEST_ARCH}-dvd.iso" >>"${VARS}"
+		;;
+	almalinux9 | almalinux10)
+		echo "export iso_path=/root/AlmaLinux-${DISTRIBUTION#almalinux}-latest-${TEST_ARCH}-dvd.iso" >>"${VARS}"
+		;;
+	*) ;;
+	esac
 fi
 
 if [[ "${DISTRIBUTION}" == "almalinux"* ]] && [[ "${SMS}" == "ohpc-huawei-sms" ]]; then
