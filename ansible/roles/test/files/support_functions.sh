@@ -270,6 +270,23 @@ EOF
 	return "${USER_STATUS}"
 }
 
+# Print the URL of the first EPEL mirror in the mirror list for the
+# distribution release and architecture of the SMS, for example
+# "http://mirror.example.org/epel/9/Everything/aarch64/".
+openchami_epel_mirror() {
+	local version_id repo
+	# shellcheck disable=SC1091,SC2153
+	version_id=$(. /etc/os-release && echo "${VERSION_ID}")
+	repo="epel-${version_id%%.*}"
+	# EPEL has one repository for each minor release since EPEL 10.
+	if ((${version_id%%.*} >= 10)); then
+		repo="epel-${version_id}"
+	fi
+	curl --silent --show-error --fail --max-time 60 \
+		"https://mirrors.fedoraproject.org/mirrorlist?repo=${repo}&arch=${Architecture}&protocol=http" |
+		grep -m 1 '^http'
+}
+
 openchami_use_ci_repos() {
 	# The recipe installs the released OpenHPC packages on the SMS and in
 	# the compute image. The CI tests the packages from Factory or Staging.
@@ -422,14 +439,22 @@ install_openHPC_cluster() {
 			# in the recipe. dnf aborts the download from repo.almalinux.org,
 			# dl.rockylinux.org and dl.fedoraproject.org in the Huawei lab
 			# with "Operation too slow". The SMS installs its packages from
-			# YUM_MIRROR_BASE. download.fedoraproject.org redirects every
-			# request to an EPEL mirror. squid on the repo server only
-			# caches HTTP downloads.
+			# YUM_MIRROR_BASE. squid on the repo server only caches HTTP
+			# downloads.
 			echo "CI Customization: Use the distribution mirror of the SMS for the image build"
-			sed -E \
-				-e "s,https://(repo\.almalinux\.org/almalinux|dl\.rockylinux\.org/pub/rocky)/,${YUM_MIRROR_BASE},g" \
-				-e "s,https://dl\.fedoraproject\.org/pub/epel/,http://download.fedoraproject.org/pub/epel/,g" \
-				-i "${recipeFile}"
+			sed -E -e "s,https://(repo\.almalinux\.org/almalinux|dl\.rockylinux\.org/pub/rocky)/,${YUM_MIRROR_BASE},g" -i "${recipeFile}"
+			local epel_mirror
+			if epel_mirror=$(openchami_epel_mirror); then
+				echo "CI Customization: Use the EPEL mirror ${epel_mirror} for the image build"
+				# The GPG keys are in the directory above the release
+				# directory of the mirror.
+				sed -E \
+					-e "s,https://dl\.fedoraproject\.org/pub/epel/[^/]+/Everything/${Architecture}/,${epel_mirror},g" \
+					-e "s,https://dl\.fedoraproject\.org/pub/epel/(RPM-GPG-KEY-),${epel_mirror%/*/Everything/*}/\1,g" \
+					-i "${recipeFile}"
+			else
+				echo "CI Customization: No EPEL mirror found, the image build uses dl.fedoraproject.org"
+			fi
 		fi
 		if [ "${Provisioner}" == "openchami" ]; then
 			openchami_use_ci_repos
