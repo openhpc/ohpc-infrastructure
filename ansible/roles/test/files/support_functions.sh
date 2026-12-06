@@ -270,6 +270,53 @@ EOF
 	return "${USER_STATUS}"
 }
 
+openchami_use_ci_repos() {
+	# The recipe installs the released OpenHPC packages on the SMS and in
+	# the compute image. The CI tests the packages from Factory or Staging.
+	local VERSION_MINOR VERSION_MICRO
+	VERSION_MINOR=$(echo "${Version}" | awk -F. '{print $2}')
+	VERSION_MICRO=$(echo "${Version}" | awk -F. '{print $3}')
+	if [[ "${Repo}" == "Factory" ]]; then
+		if [[ "${VERSION_MINOR}" == "0" ]] && [ -z "${VERSION_MICRO}" ]; then
+			# Switch host to Factory
+			# shellcheck disable=SC2153
+			sed -e "/ohpc-release/ s,dnf -y install.*ohpc-release.*rpm,dnf config-manager --add-repo http://obs.openhpc.community:82/OpenHPC${VERSION_MAJOR}:/${Version}:/Factory/${os_repo}/,g" -i "${recipeFile}"
+			# Switch client to Factory
+			sed -e '/ohpc-release/d' -i "${recipeFile}"
+		else
+			# Add Factory repo for host
+			# shellcheck disable=SC2153
+			sed -e "/Install OpenHPC ohpc-release/a dnf config-manager --add-repo http://obs.openhpc.community:82/OpenHPC${VERSION_MAJOR}:/${Version}:/Factory/${os_repo}/" -i "${recipeFile}"
+			# Add Factory repo for client
+			sed -e "/gpg:.*RPM-GPG-KEY-EPEL/a\\
+  - alias: 'OpenHPC-Factory'\\
+    url: 'http://obs.openhpc.community:82/OpenHPC${VERSION_MAJOR}:/${Version}:/Factory/${os_repo}/'\\
+    gpg: 'http://obs.openhpc.community:82/OpenHPC${VERSION_MAJOR}:/${Version}:/Factory/${os_repo}/repodata/repomd.xml.key'" -i "${recipeFile}"
+		fi
+		# Add Factory repo for client
+		sed -e "s,\(cmd: dnf config-manager --set-enabled crb\),\1 ; dnf config-manager --add-repo http://obs.openhpc.community:82/OpenHPC${VERSION_MAJOR}:/${Version}:/Factory/${os_repo}/; echo user_agent=curl >> /etc/dnf/dnf.conf,g" -i "${recipeFile}"
+	elif [[ "${Repo}" == "Staging" ]]; then
+		if [[ "${VERSION_MINOR}" == "0" ]] && [ -z "${VERSION_MICRO}" ]; then
+			# Switch host and client RPM URLs to Staging
+			sed -e "/x86_64/ s,repos.openhpc.community/OpenHPC/,repos.openhpc.community/.staging/OpenHPC/,g" -i "${recipeFile}"
+			# Add Staging repo for client
+			sed -e "/gpg:.*RPM-GPG-KEY-OpenHPC/a\\
+  - alias: 'OpenHPC-staging'\\
+    url: 'http://repos.openhpc.community/.staging/OpenHPC/${VERSION_MAJOR}/${os_repo}'\\
+    gpg: 'file:///etc/pki/rpm-gpg/RPM-GPG-KEY-OpenHPC-${VERSION_MAJOR}'" -i "${recipeFile}"
+		else
+			# Add Staging repos for client (base + updates)
+			sed -e "/gpg:.*RPM-GPG-KEY-OpenHPC/a\\
+  - alias: 'OpenHPC-staging'\\
+    url: 'http://repos.openhpc.community/.staging/OpenHPC/${VERSION_MAJOR}/${os_repo}'\\
+    gpg: 'file:///etc/pki/rpm-gpg/RPM-GPG-KEY-OpenHPC-${VERSION_MAJOR}'\\
+  - alias: 'OpenHPC-staging-updates'\\
+    url: 'http://repos.openhpc.community/.staging/OpenHPC/${VERSION_MAJOR}/updates/${os_repo}'\\
+    gpg: 'file:///etc/pki/rpm-gpg/RPM-GPG-KEY-OpenHPC-${VERSION_MAJOR}'" -i "${recipeFile}"
+		fi
+	fi
+}
+
 confluent_sync_repos_and_proxy() {
 	# The compute nodes use the repository files, the dnf configuration
 	# and the proxy settings of the SMS, which are already adapted to the
@@ -370,6 +417,23 @@ install_openHPC_cluster() {
 			sed '/xCAT-release-latest\.noarch\.rpm$/a sed -e "s,https://xcat.org/,http://ohpc-huawei-repo/mirror/xcat.org/,g" -i /etc/yum.repos.d/xcat-*.repo' -i "${recipeFile}"
 			sed '/lenovo-hpc-yum-.*\.rpm$/a sed -e "s,https://hpc.lenovo.com/,http://ohpc-huawei-repo/mirror/hpc.lenovo.com/,g" -i /etc/yum.repos.d/lenovo-hpc.repo' -i "${recipeFile}"
 		fi
+		if [ "${Provisioner}" == "openchami" ] && [ -n "${YUM_MIRROR_BASE}" ]; then
+			# image-build installs the compute image from the repositories
+			# in the recipe. dnf aborts the download from repo.almalinux.org,
+			# dl.rockylinux.org and dl.fedoraproject.org in the Huawei lab
+			# with "Operation too slow". The SMS installs its packages from
+			# YUM_MIRROR_BASE. download.fedoraproject.org redirects every
+			# request to an EPEL mirror. squid on the repo server only
+			# caches HTTP downloads.
+			echo "CI Customization: Use the distribution mirror of the SMS for the image build"
+			sed -E \
+				-e "s,https://(repo\.almalinux\.org/almalinux|dl\.rockylinux\.org/pub/rocky)/,${YUM_MIRROR_BASE},g" \
+				-e "s,https://dl\.fedoraproject\.org/pub/epel/,http://download.fedoraproject.org/pub/epel/,g" \
+				-i "${recipeFile}"
+		fi
+		if [ "${Provisioner}" == "openchami" ]; then
+			openchami_use_ci_repos
+		fi
 	elif [[ $CI_CLUSTER == "lenovo" ]]; then
 		echo "CI Customization: PXE boot selection is not persistent"
 		sed -e 's,ipmitool,ipmitool -E -I lanplus -H ${c_bmc[$i]} -U ${bmc_username} -P ${bmc_password} chassis bootdev pxe options=efiboot; ipmitool,g' -i "${recipeFile}"
@@ -399,48 +463,7 @@ install_openHPC_cluster() {
 }" -i "${recipeFile}"
 			echo "CI Customization: Switch to http in repository definition"
 			sed -e "s,https://dl,http://dl,g" -i "${recipeFile}"
-			local VERSION_MAJOR_MINOR
-			VERSION_MINOR=$(echo "${Version}" | awk -F. '{print $2}')
-			VERSION_MICRO=$(echo "${Version}" | awk -F. '{print $3}')
-			if [[ "${Repo}" == "Factory" ]]; then
-				if [[ "${VERSION_MINOR}" == "0" ]] && [ -z "${VERSION_MICRO}" ]; then
-					# Switch host to Factory
-					# shellcheck disable=SC2153
-					sed -e "/ohpc-release/ s,dnf -y install.*ohpc-release.*rpm,dnf config-manager --add-repo http://obs.openhpc.community:82/OpenHPC${VERSION_MAJOR}:/${Version}:/Factory/${os_repo}/,g" -i "${recipeFile}"
-					# Switch client to Factory
-					sed -e '/ohpc-release/d' -i "${recipeFile}"
-				else
-					# Add Factory repo for host
-					# shellcheck disable=SC2153
-					sed -e "/Install OpenHPC ohpc-release/a dnf config-manager --add-repo http://obs.openhpc.community:82/OpenHPC${VERSION_MAJOR}:/${Version}:/Factory/${os_repo}/" -i "${recipeFile}"
-					# Add Factory repo for client
-					sed -e "/gpg:.*RPM-GPG-KEY-EPEL/a\\
-  - alias: 'OpenHPC-Factory'\\
-    url: 'http://obs.openhpc.community:82/OpenHPC${VERSION_MAJOR}:/${Version}:/Factory/${os_repo}/'\\
-    gpg: 'http://obs.openhpc.community:82/OpenHPC${VERSION_MAJOR}:/${Version}:/Factory/${os_repo}/repodata/repomd.xml.key'" -i "${recipeFile}"
-				fi
-				# Add Factory repo for client
-				sed -e "s,\(cmd: dnf config-manager --set-enabled crb\),\1 ; dnf config-manager --add-repo http://obs.openhpc.community:82/OpenHPC${VERSION_MAJOR}:/${Version}:/Factory/${os_repo}/; echo user_agent=curl >> /etc/dnf/dnf.conf,g" -i "${recipeFile}"
-			elif [[ "${Repo}" == "Staging" ]]; then
-				if [[ "${VERSION_MINOR}" == "0" ]] && [ -z "${VERSION_MICRO}" ]; then
-					# Switch host and client RPM URLs to Staging
-					sed -e "/x86_64/ s,repos.openhpc.community/OpenHPC/,repos.openhpc.community/.staging/OpenHPC/,g" -i "${recipeFile}"
-					# Add Staging repo for client
-					sed -e "/gpg:.*RPM-GPG-KEY-OpenHPC/a\\
-  - alias: 'OpenHPC-staging'\\
-    url: 'http://repos.openhpc.community/.staging/OpenHPC/${VERSION_MAJOR}/${os_repo}'\\
-    gpg: 'file:///etc/pki/rpm-gpg/RPM-GPG-KEY-OpenHPC-${VERSION_MAJOR}'" -i "${recipeFile}"
-				else
-					# Add Staging repos for client (base + updates)
-					sed -e "/gpg:.*RPM-GPG-KEY-OpenHPC/a\\
-  - alias: 'OpenHPC-staging'\\
-    url: 'http://repos.openhpc.community/.staging/OpenHPC/${VERSION_MAJOR}/${os_repo}'\\
-    gpg: 'file:///etc/pki/rpm-gpg/RPM-GPG-KEY-OpenHPC-${VERSION_MAJOR}'\\
-  - alias: 'OpenHPC-staging-updates'\\
-    url: 'http://repos.openhpc.community/.staging/OpenHPC/${VERSION_MAJOR}/updates/${os_repo}'\\
-    gpg: 'file:///etc/pki/rpm-gpg/RPM-GPG-KEY-OpenHPC-${VERSION_MAJOR}'" -i "${recipeFile}"
-				fi
-			fi
+			openchami_use_ci_repos
 		fi
 		if [ "${Provisioner}" == "warewulf" ]; then
 			# shellcheck disable=SC2016
