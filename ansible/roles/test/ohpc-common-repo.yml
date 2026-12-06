@@ -92,6 +92,14 @@
     setype: squid_cache_t
     state: present
 
+# httpd is not allowed to read the ISO images in /home with the SELinux
+# type default_t.
+- name: Set file context of the ISO images in /home
+  community.general.sefcontext:
+    target: '/home/[^/]+\.iso'
+    setype: httpd_sys_content_t
+    state: present
+
 - name: Apply new SELinux file context to filesystem
   ansible.builtin.command: restorecon -irv /home/
   tags:
@@ -120,6 +128,20 @@
     - AlmaLinux-10-latest
     - openEuler-22.03-LTS-SP3-everything
     - openEuler-24.03-LTS-SP3-everything
+
+# The CI downloads the ISO image for the confluent and xCAT recipes.
+- name: Serve the ISO images of the confluent and xCAT recipes
+  ansible.builtin.file:
+    src: "/home/{{ item }}-{{ arch }}-dvd.iso"
+    dest: "/var/www/html/{{ item }}-{{ arch }}-dvd.iso"
+    state: link
+    # /var/www/html can contain a copy of the ISO image.
+    force: true
+  with_items:
+    - Rocky-9-latest
+    - Rocky-10-latest
+    - AlmaLinux-9-latest
+    - AlmaLinux-10-latest
 
 - name: Mount leap 15.5 dvd as installation source
   ansible.posix.mount:
