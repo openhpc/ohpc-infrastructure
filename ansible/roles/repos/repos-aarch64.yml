@@ -542,3 +542,62 @@
         owner: root
         group: root
         mode: "0644"
+
+    # The account has no password and no SSH key. It owns the files that
+    # apache serves below /website and nothing else.
+    - name: Add the user 'website'
+      ansible.builtin.user:
+        name: website
+        shell: /sbin/nologin
+      tags:
+        - website
+
+    - name: Create the website directories
+      ansible.builtin.file:
+        dest: "{{ item }}"
+        mode: "0755"
+        state: directory
+        owner: website
+        group: website
+      with_items:
+        - /data/website
+        - /website
+      tags:
+        - website
+
+    - name: Bind mount /website
+      ansible.posix.mount:
+        path: /website
+        src: /data/website
+        opts: bind
+        state: mounted
+        fstype: none
+      tags:
+        - website
+
+    - name: Allow apache to read files in /website
+      community.general.sefcontext:
+        target: '/website(/.*)?'
+        setype: httpd_sys_content_t
+        state: present
+      tags:
+        - website
+
+    - name: Apply new SELinux file context to /website
+      ansible.builtin.command: restorecon -irv /website
+      tags:
+        - website
+        - skip_ansible_lint
+
+    - name: Install apache httpd config for the website
+      ansible.builtin.copy:
+        src: website.conf
+        dest: /etc/httpd/conf.d/website.conf
+        owner: root
+        group: root
+        mode: "0644"
+      notify:
+        - Reload httpd
+      tags:
+        - website
+        - httpd-conf
