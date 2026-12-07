@@ -116,14 +116,9 @@ if [[ "${VERSION%%.*}" == "3" ]]; then
 	# OpenHPC 3.x has no Flux and no xCAT recipes. "warewulf" selects
 	# Warewulf 4 and "warewulf3" selects Warewulf 3.
 	for distro in almalinux rocky; do
-		# Confluent and OpenCHAMI are only tested on x86_64.
-		if [[ "${TEST_ARCH}" == "x86_64" ]]; then
-			COMBINATIONS+=(
-				"${distro}-confluent-slurm|-d ${distro} -p confluent -m slurm"
-				"${distro}-openchami-slurm|-d ${distro} -p openchami -m slurm"
-			)
-		fi
 		COMBINATIONS+=(
+			"${distro}-confluent-slurm|-d ${distro} -p confluent -m slurm"
+			"${distro}-openchami-slurm|-d ${distro} -p openchami -m slurm"
 			"${distro}-warewulf-slurm|-d ${distro} -p warewulf -m slurm"
 			"${distro}-warewulf3-openpbs|-d ${distro} -p warewulf3 -m openpbs"
 			"${distro}-warewulf3-slurm|-d ${distro} -p warewulf3 -m slurm"
