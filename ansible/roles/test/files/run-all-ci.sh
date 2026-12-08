@@ -135,13 +135,13 @@ else
 	for distro in almalinux rocky; do
 		COMBINATIONS+=(
 			"${distro}-confluent-slurm|-d ${distro} -p confluent -m slurm"
+			"${distro}-openchami-slurm|-d ${distro} -p openchami -m slurm"
 			"${distro}-warewulf-flux|-d ${distro} -p warewulf -m flux"
 			"${distro}-warewulf-slurm|-d ${distro} -p warewulf -m slurm"
 		)
-		# OpenCHAMI and xCAT are only tested on x86_64.
+		# xCAT is only tested on x86_64.
 		if [[ "${TEST_ARCH}" == "x86_64" ]]; then
 			COMBINATIONS+=(
-				"${distro}-openchami-slurm|-d ${distro} -p openchami -m slurm"
 				"${distro}-xcat_stateful-slurm|-d ${distro} -p xcat_stateful -m slurm"
 				"${distro}-xcat_stateless-slurm|-d ${distro} -p xcat_stateless -m slurm"
 			)
