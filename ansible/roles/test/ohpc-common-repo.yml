@@ -22,6 +22,36 @@
 - name: Include history.yml
   ansible.builtin.include_tasks: ../common/history.yml
 
+# reserve stores the reservation of the cluster in this directory. /tmp
+# and /run are emptied by a reboot, which would end a reservation early.
+- name: Create the reservation directory
+  ansible.builtin.file:
+    dest: /var/lib/reservation
+    state: directory
+    mode: "0755"
+
+- name: Install the reserve command
+  ansible.builtin.copy:
+    src: reserve.sh
+    dest: /usr/local/bin/reserve
+    mode: "0755"
+
+# reserve selects its action by the name it is called with.
+- name: Install the extend and release commands
+  ansible.builtin.file:
+    src: reserve
+    dest: "/usr/local/bin/{{ item }}"
+    state: link
+  with_items:
+    - extend
+    - release
+
+- name: Show the reservation in the prompt
+  ansible.builtin.copy:
+    src: zz-reservation.sh
+    dest: /etc/profile.d/
+    mode: "0644"
+
 # openvpn, screen and the Ansible collections below come from EPEL.
 - name: Install epel-release
   ansible.builtin.package:
